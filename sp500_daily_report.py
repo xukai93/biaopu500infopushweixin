@@ -4,7 +4,7 @@
 标普500每日行情 · 微信官方渠道推送
 ================================================
 功能：获取标普500指数（^SPX）最近一个交易日的行情（涨跌幅等），
-      并推送一条消息到微信；同时按「腾讯理财通每日 10 元定投」粗估持仓当日盈亏。
+      并推送一条消息到微信；同时按当前持仓市值粗估持仓当日盈亏。
 
 【推送渠道（三选一，通过 PUSH_CHANNEL 配置）】
   1. serverchan     - Server酱 (sct.ftqq.com)  ← 当前启用
@@ -37,7 +37,7 @@ import sys
 import os
 import json
 import math
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from urllib.parse import quote
 
 import requests
@@ -82,16 +82,12 @@ YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC"
 YAHOO_PARAMS = {"range": "5d", "interval": "1d"}
 HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
 
-# ===== 我的定投：腾讯理财通 · 标普500 =====
-# 每个工作日早上自动买入 10 元。INVEST_BASE 是 INVEST_BASE_DATE 当天的累计投入。
-# 脚本按「基准日 + 每工作日 10 元」自动推算之后的累计投入。
-# 注意：仅排除周末，未排除法定节假日（长假会顺延扣款），建议每月对照
-#       理财通账户核对一次，并更新下面两个基准值即可校准。
+# ===== 我的持仓：腾讯理财通 · 标普500 =====
+# 已停止每日定投，持仓市值固定按下面的当前资产值测算。
+# 若后续有申购/赎回或想校准，直接改 INVEST_CURRENT_VALUE 即可。
 INVEST_ENABLED = True
 INVEST_NAME = "腾讯理财通 · 标普500"
-INVEST_PER_WORKDAY = 10.0
-INVEST_BASE = 425.33
-INVEST_BASE_DATE = "2026-11-16"
+INVEST_CURRENT_VALUE = 638.75
 
 # 企业微信官方 API 固定地址
 WECOM_TOKEN_URL = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
@@ -316,37 +312,20 @@ def chart_block(hist) -> dict | None:
     }
 
 
-
-def _workdays_after(start: date, end: date) -> int:
-    """统计 (start, end] 内的工作日数（仅排除周末，不含法定节假日）。"""
-    n, d = 0, start
-    while d < end:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            n += 1
-    return n
-
-
 def invest_block(q: dict) -> dict | None:
-    """按定投计划与当日指数涨跌，粗估持仓当日盈亏。
+    """按当前持仓市值与当日指数涨跌，粗估持仓当日盈亏。
 
     口径：QDII 基金净值确认滞后 1~2 个交易日，且人民币份额还受汇率影响；
-    这里只用「累计投入 × 指数涨跌幅」给出量级参考，不等于理财通实际盈亏。
-    410 元按当前持仓/投入的近似基数处理，若账户显示市值不同，改 INVEST_BASE 即可。
+    这里只用「当前市值 × 指数涨跌幅」给出量级参考，不等于理财通实际盈亏。
     """
     if not INVEST_ENABLED:
         return None
-    try:
-        base_date = datetime.strptime(INVEST_BASE_DATE, "%Y-%m-%d").date()
-    except ValueError:
-        return None
 
-    invested = INVEST_BASE + INVEST_PER_WORKDAY * max(0, _workdays_after(base_date, date.today()))
-    pnl = invested * q["pct"] / 100
+    value = INVEST_CURRENT_VALUE
+    pnl = value * q["pct"] / 100
     return {
         "name": INVEST_NAME,
-        "invested": invested,
-        "per": INVEST_PER_WORKDAY,
+        "value": value,
         "pnl": pnl,
         "color": "🔴" if pnl > 0 else ("🟢" if pnl < 0 else "⚪"),
         "wx_color": "warning" if pnl > 0 else ("info" if pnl < 0 else "comment"),
@@ -452,15 +431,14 @@ def render_markdown(q: dict, s: dict, bar: str, pos, t, inv) -> str:
         lines += [
             "---",
             "",
-            f"### 💰 我的定投（{inv['name']}）",
+            f"### 💰 我的持仓（{inv['name']}）",
             "",
             "| 项目 | 金额 |",
             "| :--- | ---: |",
-            f"| 累计投入 | {inv['invested']:,.2f} 元 |",
-            f"| 定投计划 | 每工作日 {inv['per']:,.2f} 元 |",
+            f"| 当前市值 | {inv['value']:,.2f} 元 |",
             f"| 今日估算盈亏 | {inv['color']} **{inv['pnl']:+,.2f} 元** |",
             "",
-            f"> 按当日 {q['pct']:+.2f}% × 累计投入粗估；QDII 净值确认滞后 1~2 个交易日、含汇率影响，仅作参考",
+            f"> 按当日 {q['pct']:+.2f}% × 当前市值粗估；QDII 净值确认滞后 1~2 个交易日、含汇率影响，仅作参考",
             "",
         ]
     lines += ["---", "", f"*{_footer(s)}*"]
@@ -498,9 +476,8 @@ def render_wecom_markdown(q: dict, s: dict, bar: str, pos, t, inv) -> str:
     if inv:
         ic = inv["wx_color"]
         lines += [
-            f"## 💰 我的定投（{inv['name']}）",
-            f"> 累计投入　{inv['invested']:,.2f} 元",
-            f"> 定投计划　每工作日 {inv['per']:,.2f} 元",
+            f"## 💰 我的持仓（{inv['name']}）",
+            f"> 当前市值　{inv['value']:,.2f} 元",
             f"> 今日估算盈亏　<font color=\"{ic}\">{inv['pnl']:+,.2f} 元</font>",
             f"> 按当日 {q['pct']:+.2f}% 粗估 · 净值确认滞后 1~2 日，仅供参考",
             "",
@@ -539,9 +516,8 @@ def render_plain(q: dict, s: dict, bar: str, pos, t, inv) -> str:
         lines += [
             "",
             sep,
-            f"💰 我的定投（{inv['name']}）",
-            f"　累计投入　　　{inv['invested']:,.2f} 元",
-            f"　定投计划　　　每工作日 {inv['per']:,.2f} 元",
+            f"💰 我的持仓（{inv['name']}）",
+            f"　当前市值　　　{inv['value']:,.2f} 元",
             f"　今日估算盈亏　{inv['pnl']:+,.2f} 元",
             f"　按当日 {q['pct']:+.2f}% 粗估，净值确认滞后 1~2 日",
         ]
